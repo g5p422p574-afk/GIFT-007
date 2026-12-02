@@ -29,12 +29,12 @@
           {% for item in order.items %}
           <tr>
             <td style="width:50px;">
-              {% if item.product.image %}
+              {% if item.product and item.product.image %}
               <a href="{{ url_for('uploaded_file', filename=item.product.image) }}" target="_blank" title="查看原图"><img src="{{ url_for('uploaded_file', filename=item.product.image|thumbnail) }}" loading="lazy" style="width:40px;height:40px;object-fit:cover;border-radius:4px;"></a>
               {% endif %}
             </td>
-            <td>{{ item.product.name }}</td>
-            <td>{{ item.product.shelf_no }}</td>
+            <td>{{ item.display_name }}</td>
+            <td>{{ item.display_shelf_no }}</td>
             <td>¥{{ "%.2f"|format(item.unit_price) }}</td>
             <td>{{ item.quantity }}</td>
             <td>¥{{ "%.2f"|format(item.unit_price * item.quantity) }}</td>
@@ -57,13 +57,13 @@
           <div class="ci-row">
             <span class="ci-label">商品</span>
             <span style="display:flex;align-items:center;gap:8px;">
-              {% if item.product.image %}
+              {% if item.product and item.product.image %}
               <a href="{{ url_for('uploaded_file', filename=item.product.image) }}" target="_blank" title="查看原图"><img src="{{ url_for('uploaded_file', filename=item.product.image|thumbnail) }}" loading="lazy" style="width:40px;height:40px;object-fit:cover;border-radius:4px;"></a>
               {% endif %}
-              {{ item.product.name }}
+              {{ item.display_name }}
             </span>
           </div>
-          <div class="ci-row"><span class="ci-label">货架号</span><span>{{ item.product.shelf_no }}</span></div>
+          <div class="ci-row"><span class="ci-label">货架号</span><span>{{ item.display_shelf_no }}</span></div>
           <div class="ci-row"><span class="ci-label">单价</span><span>¥{{ "%.2f"|format(item.unit_price) }}</span></div>
           <div class="ci-row"><span class="ci-label">数量</span><span>{{ item.quantity }}</span></div>
           <div class="ci-row"><span class="ci-label">小计</span><span style="font-weight:600;color:var(--danger);">¥{{ "%.2f"|format(item.unit_price * item.quantity) }}</span></div>

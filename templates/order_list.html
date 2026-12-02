@@ -46,7 +46,7 @@
   </thead>
   <tbody>
     {% for o in orders %}
-    {% set item_names = o.items | map(attribute='product.name') | join(', ') %}
+    {% set item_names = o.items | map(attribute='display_name') | join(', ') %}
     {% set item_count = o.items | sum(attribute='quantity') %}
     {% set store_name = o.store.store_name if o.store else '-' %}
     <tr data-keywords="{{ o.customer_name }} {{ o.customer_address }} {{ item_names }} {{ o.tracking_no }} {{ store_name }}">
@@ -93,7 +93,7 @@
 <!-- Mobile: Card list -->
 <div class="card-list" id="cardList">
   {% for o in orders %}
-  {% set item_names = o.items | map(attribute='product.name') | join(', ') %}
+  {% set item_names = o.items | map(attribute='display_name') | join(', ') %}
   {% set item_count = o.items | sum(attribute='quantity') %}
   {% set store_name = o.store.store_name if o.store else '-' %}
   <div class="card-item" data-keywords="{{ o.customer_name }} {{ o.customer_address }} {{ item_names }} {{ o.tracking_no }} {{ store_name }}">

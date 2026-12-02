@@ -5,7 +5,7 @@ from flask import Flask
 from werkzeug.security import check_password_hash, generate_password_hash
 
 from csrf import csrf_protect
-from models import db, Order, Store, User
+from models import db, Order, OrderItem, Product, Store, User
 from routes.home import home_bp
 from routes.orders import orders_bp
 from routes.products import products_bp
@@ -75,6 +75,66 @@ def client(app):
         sess["is_admin"] = True
         sess["_csrf_token"] = "token"
     return client
+
+
+def test_product_delete_is_soft_and_preserves_order_history(app, client):
+    with app.app_context():
+        target = User.query.get(app.config["IDS"]["target"])
+        store = target.stores[0]
+        product = Product(
+            name="历史商品", shelf_no="H8", sku="HISTORY-8", price=88,
+        )
+        db.session.add(product)
+        db.session.flush()
+        order = Order(
+            store_id=store.id,
+            user_id=target.id,
+            customer_name="历史客户",
+            customer_address="历史地址",
+            total_amount=176,
+        )
+        db.session.add(order)
+        db.session.flush()
+        item = OrderItem(
+            order_id=order.id,
+            product_id=product.id,
+            quantity=2,
+            unit_price=88,
+            product_name=product.name,
+            product_sku=product.sku,
+            product_shelf_no=product.shelf_no,
+        )
+        db.session.add(item)
+        db.session.commit()
+        product_id = product.id
+        item_id = item.id
+
+    with client.session_transaction() as sess:
+        sess["cart"] = {str(product_id): 1}
+
+    response = client.post(
+        f"/admin/product/{product_id}/delete",
+        headers={"X-CSRF-Token": "token"},
+    )
+
+    assert response.status_code == 302
+    with app.app_context():
+        product = db.session.get(Product, product_id)
+        item = db.session.get(OrderItem, item_id)
+        assert product is not None
+        assert product.is_deleted is True
+        assert product.is_out_of_stock is True
+        assert item is not None
+        assert item.display_name == "历史商品"
+        assert item.display_sku == "HISTORY-8"
+        assert item.display_shelf_no == "H8"
+
+    storefront = client.get("/").get_data(as_text=True)
+    admin_products = client.get("/admin/").get_data(as_text=True)
+    assert "历史商品" not in storefront
+    assert "历史商品" not in admin_products
+    with client.session_transaction() as sess:
+        assert str(product_id) not in sess.get("cart", {})
 
 
 def test_accounts_can_be_searched_by_store_name(app, client):

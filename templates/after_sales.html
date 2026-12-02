@@ -24,7 +24,7 @@
   </thead>
   <tbody>
     {% for o in orders %}
-    {% set item_names = o.items | map(attribute='product.name') | join(', ') %}
+    {% set item_names = o.items | map(attribute='display_name') | join(', ') %}
     {% set store_name = o.user.store_name if o.user else '-' %}
     <tr data-keywords="{{ store_name }} {{ o.customer_name }} {{ o.after_sale_reason }}">
       <td>{{ (o.after_sale_created_at|cst if o.after_sale_created_at else '-') }}</td>
@@ -56,7 +56,7 @@
 <!-- Mobile cards -->
 <div class="card-list" id="cardList">
   {% for o in orders %}
-  {% set item_names = o.items | map(attribute='product.name') | join(', ') %}
+  {% set item_names = o.items | map(attribute='display_name') | join(', ') %}
   {% set store_name = o.user.store_name if o.user else '-' %}
   <div class="card-item" data-keywords="{{ store_name }} {{ o.customer_name }} {{ o.after_sale_reason }}">
     <div class="ci-row"><span class="ci-label">时间</span><span>{{ (o.after_sale_created_at|cst('%Y-%m-%d %H:%M') if o.after_sale_created_at else '-') }}</span></div>

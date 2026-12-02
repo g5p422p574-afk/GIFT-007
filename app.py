@@ -45,6 +45,7 @@ def inject_low_stock_count():
     if not session.get("is_admin"):
         return {}
     count = Product.query.filter(
+        Product.is_deleted.is_(False),
         Product.stock.isnot(None),
         Product.low_stock_threshold.isnot(None),
         Product.stock <= Product.low_stock_threshold,
@@ -106,7 +107,7 @@ with app.app_context():
         # Ensure sku column exists on 'product' table
         product_cols = [c["name"] for c in inspector.get_columns("product")]
         if "sku" not in product_cols:
-            with db.engine.connect() as conn:
+            with db.engine.begin() as conn:
                 conn.execute(text("ALTER TABLE product ADD COLUMN sku VARCHAR(100) DEFAULT ''"))
             print("  [Migration] Added sku column to product table.")
 
@@ -123,6 +124,71 @@ with app.app_context():
                     "ALTER TABLE product ADD COLUMN low_stock_threshold INTEGER NULL"
                 ))
             print("  [Migration] Added low_stock_threshold column to product table.")
+
+        # Soft deletion preserves products referenced by historical orders.
+        if "is_deleted" not in product_cols:
+            with db.engine.begin() as conn:
+                conn.execute(text(
+                    "ALTER TABLE product ADD COLUMN is_deleted BOOLEAN NOT NULL DEFAULT 0"
+                ))
+            print("  [Migration] Added is_deleted column to product table.")
+
+        # Snapshot product labels on each order item so later catalog edits do
+        # not rewrite order history.
+        order_item_cols = [c["name"] for c in inspector.get_columns("order_item")]
+        snapshot_columns = {
+            "product_name": "VARCHAR(100)",
+            "product_sku": "VARCHAR(100)",
+            "product_shelf_no": "VARCHAR(50)",
+        }
+        for column_name, column_type in snapshot_columns.items():
+            if column_name not in order_item_cols:
+                with db.engine.begin() as conn:
+                    conn.execute(text(
+                        f"ALTER TABLE order_item ADD COLUMN {column_name} {column_type} NULL"
+                    ))
+                print(f"  [Migration] Added {column_name} column to order_item table.")
+
+        # Backfill in one database statement. Loading 30k+ ORM rows here would
+        # hold a long transaction and can block app startup under MySQL.
+        if ENV == "production":
+            snapshot_backfill_sql = text("""
+                UPDATE order_item AS oi
+                INNER JOIN product AS p ON p.id = oi.product_id
+                SET oi.product_name = COALESCE(oi.product_name, p.name),
+                    oi.product_sku = COALESCE(oi.product_sku, p.sku, ''),
+                    oi.product_shelf_no = COALESCE(oi.product_shelf_no, p.shelf_no)
+                WHERE oi.product_name IS NULL
+                   OR oi.product_sku IS NULL
+                   OR oi.product_shelf_no IS NULL
+            """)
+        else:
+            snapshot_backfill_sql = text("""
+                UPDATE order_item
+                SET product_name = COALESCE(
+                        product_name,
+                        (SELECT name FROM product WHERE product.id = order_item.product_id)
+                    ),
+                    product_sku = COALESCE(
+                        product_sku,
+                        (SELECT sku FROM product WHERE product.id = order_item.product_id),
+                        ''
+                    ),
+                    product_shelf_no = COALESCE(
+                        product_shelf_no,
+                        (SELECT shelf_no FROM product WHERE product.id = order_item.product_id)
+                    )
+                WHERE (product_name IS NULL
+                    OR product_sku IS NULL
+                    OR product_shelf_no IS NULL)
+                  AND EXISTS (
+                      SELECT 1 FROM product WHERE product.id = order_item.product_id
+                  )
+            """)
+        with db.engine.begin() as conn:
+            result = conn.execute(snapshot_backfill_sql)
+        if result.rowcount:
+            print(f"  [Migration] Backfilled {result.rowcount} order item snapshots.")
 
         # Ensure store_id column exists on 'order' table (for upgrades from old schema)
         order_cols = [c["name"] for c in inspector.get_columns("order")]

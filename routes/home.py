@@ -80,14 +80,26 @@ def get_cart_data():
     items = []
     total = 0
     count = 0
-    for pid_str, qty in cart.items():
-        product = Product.query.get(int(pid_str))
-        if product:
-            qty = max(1, int(qty))
-            subtotal = product.price * qty
-            items.append({"product": product, "quantity": qty, "subtotal": subtotal})
-            total += subtotal
-            count += qty
+    cart_changed = False
+    for pid_str, qty in list(cart.items()):
+        try:
+            product_id = int(pid_str)
+        except (TypeError, ValueError):
+            cart.pop(pid_str, None)
+            cart_changed = True
+            continue
+        product = Product.query.filter_by(id=product_id, is_deleted=False).first()
+        if not product:
+            cart.pop(pid_str, None)
+            cart_changed = True
+            continue
+        qty = max(1, int(qty))
+        subtotal = product.price * qty
+        items.append({"product": product, "quantity": qty, "subtotal": subtotal})
+        total += subtotal
+        count += qty
+    if cart_changed:
+        session["cart"] = cart
     return items, total, count
 
 
@@ -117,7 +129,7 @@ def index():
     q = request.args.get("q", "").strip()
     page = request.args.get("page", 1, type=int)
     per_page = 52
-    products = Product.query
+    products = Product.query.filter(Product.is_deleted.is_(False))
     if q:
         products = products.filter(
             Product.name.contains(q) | Product.shelf_no.contains(q)
@@ -146,7 +158,7 @@ def cart_add(product_id):
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
             return jsonify({"ok": False, "redirect": url_for("home.login")}), 401
         return redirect(url_for("home.login"))
-    product = Product.query.get_or_404(product_id)
+    product = Product.query.filter_by(id=product_id, is_deleted=False).first_or_404()
     cart = session.get("cart", {})
     cart_products = [item["product"] for item in get_cart_data()[0]]
     if not cart_allows_product(cart_products, product):
@@ -176,7 +188,7 @@ def cart_add(product_id):
 @home_bp.route("/cart/update/<int:product_id>", methods=["POST"])
 def cart_update(product_id):
     qty = int(request.form.get("quantity", 1))
-    product = Product.query.get_or_404(product_id)
+    product = Product.query.filter_by(id=product_id, is_deleted=False).first_or_404()
     if qty > 0 and product.stock is not None and qty > product.stock:
         message = f"【{product.name}】库存不足，当前最多可购买 {product.stock} 件"
         if request.headers.get("X-Requested-With") == "XMLHttpRequest":
@@ -259,7 +271,9 @@ def checkout():
         # the same transaction so simultaneous orders cannot oversell stock.
         product_ids = sorted(item["product"].id for item in items)
         locked_products = (
-            Product.query.filter(Product.id.in_(product_ids))
+            Product.query.filter(
+                Product.id.in_(product_ids), Product.is_deleted.is_(False)
+            )
             .order_by(Product.id)
             .with_for_update()
             .populate_existing()
@@ -333,6 +347,9 @@ def checkout():
                 product_id=product.id,
                 quantity=item["quantity"],
                 unit_price=product.price,
+                product_name=product.name,
+                product_sku=product.sku or "",
+                product_shelf_no=product.shelf_no,
             )
             db.session.add(oi)
             if product.stock is not None:

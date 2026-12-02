@@ -35,6 +35,10 @@ class Product(db.Model):
     # NULL disables low-stock warnings for this product.
     low_stock_threshold = db.Column(db.Integer, nullable=True)
     is_out_of_stock = db.Column(db.Boolean, default=False)
+    # Soft-deleted products stay in the database so historical order items
+    # keep their product relationship. They are hidden from all active
+    # catalog and inventory views.
+    is_deleted = db.Column(db.Boolean, nullable=False, default=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     @property
@@ -82,8 +86,27 @@ class OrderItem(db.Model):
     product_id = db.Column(db.Integer, db.ForeignKey("product.id"), nullable=False)
     quantity = db.Column(db.Integer, nullable=False, default=1)
     unit_price = db.Column(db.Float, nullable=False)
+    # Immutable product details captured when the order is placed.  These
+    # preserve history even if the product is renamed after checkout.
+    product_name = db.Column(db.String(100), nullable=True)
+    product_sku = db.Column(db.String(100), nullable=True)
+    product_shelf_no = db.Column(db.String(50), nullable=True)
 
     product = db.relationship("Product", backref="order_items")
+
+    @property
+    def display_name(self):
+        return self.product_name or (self.product.name if self.product else "商品已删除")
+
+    @property
+    def display_sku(self):
+        if self.product_sku is not None:
+            return self.product_sku
+        return self.product.sku if self.product else ""
+
+    @property
+    def display_shelf_no(self):
+        return self.product_shelf_no or (self.product.shelf_no if self.product else "-")
 
 
 class Address(db.Model):

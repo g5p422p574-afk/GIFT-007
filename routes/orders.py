@@ -12,7 +12,7 @@ orders_bp = Blueprint("orders", __name__)
 
 def _shelf_sort_key(item):
     """Sort shelf numbers naturally so A2 comes before A10."""
-    shelf_no = (getattr(item.product, "shelf_no", "") or "").strip().casefold()
+    shelf_no = (item.display_shelf_no or "").strip().casefold()
     natural_parts = tuple(
         (0, int(part)) if part.isdigit() else (1, part)
         for part in re.split(r"(\d+)", shelf_no)
@@ -68,6 +68,7 @@ def list_orders():
             | Order.customer_address.contains(q)
             | Order.tracking_no.contains(q)
             | Order.items.any(OrderItem.product.has(name=q))
+            | Order.items.any(OrderItem.product_name.contains(q))
         )
         if is_admin_user():
             filters = filters | Order.store.has(Store.store_name.contains(q))
@@ -234,15 +235,24 @@ def reorder(order_id):
         int(product_id) for product_id in cart
         if str(product_id).isdigit()
     )
-    products = Product.query.filter(Product.id.in_(product_ids)).all() if product_ids else []
+    products = Product.query.filter(
+        Product.id.in_(product_ids), Product.is_deleted.is_(False)
+    ).all() if product_ids else []
     if has_mixed_delivery(products):
         flash(MIXED_DELIVERY_MESSAGE, "error")
         return redirect(url_for("home.cart"))
+    available_product_ids = {product.id for product in products}
+    unavailable_count = 0
     for product_id, quantity in quantities.items():
+        if product_id not in available_product_ids:
+            unavailable_count += 1
+            continue
         # Preserve unrelated cart items, but make reordered products match the
         # original order exactly instead of accumulating duplicate quantities.
         cart[str(product_id)] = quantity
     session["cart"] = cart
+    if unavailable_count:
+        flash(f"原订单中有 {unavailable_count} 种商品已下架，未加入购物车", "error")
 
     return redirect(url_for("home.cart"))
 

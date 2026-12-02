@@ -58,6 +58,7 @@ def parse_low_stock_threshold(value):
 def low_stock_products_query():
     """Products whose finite stock has reached their configured threshold."""
     return Product.query.filter(
+        Product.is_deleted.is_(False),
         Product.stock.isnot(None),
         Product.low_stock_threshold.isnot(None),
         Product.stock <= Product.low_stock_threshold,
@@ -83,7 +84,7 @@ def admin_required(f):
 @admin_required
 def index():
     q = request.args.get("q", "").strip()
-    products = Product.query
+    products = Product.query.filter(Product.is_deleted.is_(False))
     if q:
         products = products.filter(Product.name.contains(q) | Product.shelf_no.contains(q) | Product.sku.contains(q))
     page = request.args.get("page", 1, type=int)
@@ -151,7 +152,9 @@ def add():
         if not name or not shelf_no or not price:
             return render_template("product_form.html", product=None, error="请填写完整信息", unviewed_count=Order.query.filter_by(is_viewed=False).count(), session_user=get_admin_user())
         # SKU uniqueness check (skip empty)
-        if sku and Product.query.filter(Product.sku == sku).first():
+        if sku and Product.query.filter(
+            Product.sku == sku, Product.is_deleted.is_(False)
+        ).first():
             return render_template("product_form.html", product=None, error=f"SKU '{sku}' 已存在，请使用唯一编码", unviewed_count=Order.query.filter_by(is_viewed=False).count(), session_user=get_admin_user())
         try:
             stock = parse_stock(request.form.get("stock"))
@@ -176,13 +179,17 @@ def add():
 @products_bp.route("/product/<int:product_id>/edit", methods=["GET", "POST"])
 @admin_required
 def edit(product_id):
-    product = Product.query.get_or_404(product_id)
+    product = Product.query.filter_by(id=product_id, is_deleted=False).first_or_404()
     if request.method == "POST":
         product.name = request.form.get("name", "").strip()
         product.shelf_no = request.form.get("shelf_no", "").strip()
         sku = request.form.get("sku", "").strip()
         # SKU uniqueness check (skip empty, exclude self)
-        if sku and Product.query.filter(Product.sku == sku, Product.id != product_id).first():
+        if sku and Product.query.filter(
+            Product.sku == sku,
+            Product.id != product_id,
+            Product.is_deleted.is_(False),
+        ).first():
             return render_template("product_form.html", product=product, error=f"SKU '{sku}' 已被其他商品使用", unviewed_count=Order.query.filter_by(is_viewed=False).count(), session_user=get_admin_user())
         try:
             stock = parse_stock(request.form.get("stock"))
@@ -208,10 +215,9 @@ def edit(product_id):
 @products_bp.route("/product/<int:product_id>/delete", methods=["POST"])
 @admin_required
 def delete(product_id):
-    product = Product.query.get_or_404(product_id)
-    # Delete associated order items first to avoid FK constraint error
-    OrderItem.query.filter_by(product_id=product.id).delete()
-    db.session.delete(product)
+    product = Product.query.filter_by(id=product_id, is_deleted=False).first_or_404()
+    product.is_deleted = True
+    product.is_out_of_stock = True
     db.session.commit()
     return redirect(url_for("products.index"))
 
@@ -219,7 +225,7 @@ def delete(product_id):
 @products_bp.route("/product/<int:product_id>/toggle-stock", methods=["POST"])
 @admin_required
 def toggle_stock(product_id):
-    product = Product.query.get_or_404(product_id)
+    product = Product.query.filter_by(id=product_id, is_deleted=False).first_or_404()
     product.is_out_of_stock = not product.is_out_of_stock
     db.session.commit()
     return redirect(url_for("products.index"))
