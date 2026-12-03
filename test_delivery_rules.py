@@ -6,6 +6,7 @@ from csrf import csrf_protect
 from models import db, Order, OrderItem, Product, Store, User
 from routes.home import home_bp, is_order_time_blocked
 from routes.orders import orders_bp
+from routes.products import products_bp
 
 
 @pytest.fixture()
@@ -19,10 +20,12 @@ def app():
         UPLOAD_FOLDER="uploads",
     )
     test_app.jinja_env.filters["cst"] = lambda value, fmt="%m-%d %H:%M": value.strftime(fmt)
+    test_app.jinja_env.filters["thumbnail"] = lambda value: value
     db.init_app(test_app)
     csrf_protect(test_app)
     test_app.register_blueprint(home_bp)
     test_app.register_blueprint(orders_bp, url_prefix="/orders")
+    test_app.register_blueprint(products_bp, url_prefix="/admin")
 
     @test_app.route("/uploads/<path:filename>")
     def uploaded_file(filename):
@@ -179,3 +182,53 @@ def test_reorder_cannot_mix_with_existing_cart(app, client):
     assert "厂家直发和公司直发商品不允许同时加入购物车下单，请先清空购物车" in response.get_data(as_text=True)
     with client.session_transaction() as sess:
         assert sess["cart"] == {str(ids["company"]): 1}
+
+
+def create_shipped_order(app, tracking_no="OLD-TRACKING"):
+    ids = app.config["IDS"]
+    with app.app_context():
+        order = Order(
+            store_id=ids["store"],
+            user_id=ids["user"],
+            customer_name="测试客户",
+            customer_address="测试地址",
+            status="shipped",
+            tracking_no=tracking_no,
+        )
+        db.session.add(order)
+        db.session.commit()
+        return order.id
+
+
+def test_admin_can_update_tracking_number(app, client, monkeypatch):
+    order_id = create_shipped_order(app)
+    monkeypatch.setattr("routes.orders.audit.log", lambda *args, **kwargs: None)
+    with client.session_transaction() as sess:
+        sess["is_admin"] = True
+
+    response = client.post(
+        f"/orders/{order_id}/tracking/update",
+        data={"csrf_token": "token", "tracking_no": " NEW-TRACKING-123 "},
+    )
+
+    assert response.status_code == 302
+    with app.app_context():
+        assert db.session.get(Order, order_id).tracking_no == "NEW-TRACKING-123"
+
+    detail = client.get(f"/orders/{order_id}").get_data(as_text=True)
+    assert "修改快递单号" in detail
+    assert 'value="NEW-TRACKING-123"' in detail
+
+
+def test_non_admin_cannot_update_tracking_number(app, client):
+    order_id = create_shipped_order(app)
+
+    response = client.post(
+        f"/orders/{order_id}/tracking/update",
+        data={"csrf_token": "token", "tracking_no": "UNAUTHORIZED"},
+    )
+
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/login")
+    with app.app_context():
+        assert db.session.get(Order, order_id).tracking_no == "OLD-TRACKING"

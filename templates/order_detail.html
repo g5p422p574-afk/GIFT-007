@@ -115,6 +115,20 @@
 </div>
 {% endif %}
 
+{% if is_admin and order.status == 'shipped' %}
+<div class="ship-section">
+  <h3>修改快递单号</h3>
+  <form method="POST" action="{{ url_for('orders.update_tracking', order_id=order.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-group">
+      <label>快递单号</label>
+      <input type="text" name="tracking_no" maxlength="100" value="{{ order.tracking_no }}" placeholder="填写快递单号" required>
+    </div>
+    <button type="submit" class="btn btn-success">保存快递单号</button>
+  </form>
+</div>
+{% endif %}
+
 {% if order.after_sale_status %}
 <div class="detail-grid" style="margin-top:16px;">
   <div class="row"><span class="label">售后状态</span><span class="value">

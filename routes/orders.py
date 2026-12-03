@@ -168,6 +168,39 @@ def ship(order_id):
     return redirect(url_for("orders.detail", order_id=order.id, admin=1))
 
 
+@orders_bp.route("/<int:order_id>/tracking/update", methods=["POST"])
+def update_tracking(order_id):
+    """Allow administrators to correct or add a shipment tracking number."""
+    if not is_admin_user():
+        return redirect(url_for("home.login"))
+
+    order = Order.query.get_or_404(order_id)
+    tracking_no = request.form.get("tracking_no", "").strip()
+    if not tracking_no:
+        flash("快递单号不能为空", "error")
+    elif len(tracking_no) > 100:
+        flash("快递单号不能超过100个字符", "error")
+    elif tracking_no == order.tracking_no:
+        flash("快递单号未发生变化", "success")
+    else:
+        old_tracking_no = order.tracking_no
+        order.tracking_no = tracking_no
+        db.session.commit()
+        audit.log(
+            "tracking_number_updated",
+            ip=get_real_ip(),
+            user_agent=request.headers.get("User-Agent", ""),
+            user_id=session.get("admin_id"),
+            detail=(
+                f"order_id={order.id} old={old_tracking_no or '-'} "
+                f"new={tracking_no}"
+            ),
+        )
+        flash("快递单号已更新", "success")
+
+    return redirect(url_for("orders.detail", order_id=order.id, admin=1))
+
+
 @orders_bp.route("/<int:order_id>/payment/update", methods=["POST"])
 def update_payment(order_id):
     if "user_id" not in session or "store_id" not in session:
