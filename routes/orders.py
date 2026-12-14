@@ -1,6 +1,9 @@
 from datetime import datetime, timedelta
+import csv
+import io
 import re
-from flask import Blueprint, render_template, request, redirect, url_for, current_app, session, abort, flash
+from flask import Blueprint, render_template, request, redirect, url_for, current_app, session, abort, flash, Response
+from sqlalchemy import Integer, cast, func, text as _sql_text
 from sqlalchemy.orm import joinedload
 from models import db, Product, User, Store, Order, OrderItem
 from image_utils import save_upload
@@ -8,6 +11,27 @@ from security import audit, get_real_ip
 from cart_rules import MIXED_DELIVERY_MESSAGE, has_mixed_delivery
 
 orders_bp = Blueprint("orders", __name__)
+
+
+def _cst_datetime_expression(column):
+    """Return a database expression converting a UTC datetime to Beijing time."""
+    database_uri = current_app.config.get("SQLALCHEMY_DATABASE_URI", "")
+    if database_uri.startswith("sqlite"):
+        return func.datetime(column, "+8 hours")
+    return column + _sql_text("INTERVAL 8 HOUR")
+
+
+def _cst_hhmmss_expression(column):
+    """Return Beijing local time as an HHMMSS integer for exact boundaries."""
+    database_uri = current_app.config.get("SQLALCHEMY_DATABASE_URI", "")
+    if database_uri.startswith("sqlite"):
+        return cast(func.strftime("%H%M%S", column, "+8 hours"), Integer)
+    cst_datetime = _cst_datetime_expression(column)
+    return (
+        func.hour(cst_datetime) * 10000
+        + func.minute(cst_datetime) * 100
+        + func.second(cst_datetime)
+    )
 
 
 def _shelf_sort_key(item):
@@ -48,17 +72,20 @@ def get_session_user():
     return None
 
 
-@orders_bp.route("/")
-def list_orders():
+def _filtered_orders_query():
+    """Build the order-list query and return its normalized filter values."""
     q = request.args.get("q", "").strip()
     date_from = request.args.get("date_from", "").strip()
     date_to = request.args.get("date_to", "").strip()
+    time_period = request.args.get("time_period", "").strip()
+    if time_period not in ("early", "late"):
+        time_period = ""
 
     orders = Order.query
-    # Non-admin users see only their current store's orders
+    # Non-admin users see only their current store's orders.
     if not is_admin_user():
         if "user_id" not in session or "store_id" not in session:
-            orders = orders.filter(Order.id == 0)  # show nothing
+            orders = orders.filter(Order.id == 0)
         else:
             orders = orders.filter(Order.store_id == session["store_id"])
 
@@ -74,13 +101,36 @@ def list_orders():
             filters = filters | Order.store.has(Store.store_name.contains(q))
         orders = orders.filter(filters)
     if date_from:
-        # Convert user's CST date to UTC: start of day CST = previous day 16:00 UTC
+        # Start of the selected Beijing date, converted to UTC.
         utc_from = datetime.strptime(date_from, "%Y-%m-%d") - timedelta(hours=8)
         orders = orders.filter(Order.created_at >= utc_from)
     if date_to:
-        # End of day CST = same day 15:59:59 UTC
-        utc_to = datetime.strptime(date_to, "%Y-%m-%d").replace(hour=23, minute=59, second=59) - timedelta(hours=8)
+        # End of the selected Beijing date, converted to UTC.
+        utc_to = datetime.strptime(date_to, "%Y-%m-%d").replace(
+            hour=23, minute=59, second=59
+        ) - timedelta(hours=8)
         orders = orders.filter(Order.created_at <= utc_to)
+    if time_period:
+        cst_hhmmss = _cst_hhmmss_expression(Order.created_at)
+        if time_period == "early":
+            orders = orders.filter(cst_hhmmss <= 80000)
+        else:
+            orders = orders.filter(cst_hhmmss >= 120000)
+
+    return orders, q, date_from, date_to, time_period
+
+
+def _csv_text(value):
+    """Protect user-controlled CSV cells from spreadsheet formula execution."""
+    value = "" if value is None else str(value)
+    if value.lstrip().startswith(("=", "+", "-", "@")):
+        return "'" + value
+    return value
+
+
+@orders_bp.route("/")
+def list_orders():
+    orders, q, date_from, date_to, time_period = _filtered_orders_query()
 
     # Pagination
     page = request.args.get("page", 1, type=int)
@@ -114,8 +164,62 @@ def list_orders():
 
     return render_template("order_list.html", orders=orders, pagination=pagination,
                            q=q, date_from=date_from, date_to=date_to,
+                           time_period=time_period,
                            is_admin=is_admin_user(), session_user=get_session_user(),
                            page_url=page_url, per_page=per_page_val)
+
+
+@orders_bp.route("/export")
+def export_orders():
+    """Export every admin-visible order matching the current list filters."""
+    if not is_admin_user():
+        return redirect(url_for("home.admin_login"))
+
+    orders, _, _, _, _ = _filtered_orders_query()
+    rows = orders.options(
+        joinedload(Order.store),
+        joinedload(Order.items).joinedload(OrderItem.product),
+    ).order_by(Order.created_at.desc()).all()
+
+    output = io.StringIO(newline="")
+    writer = csv.writer(output)
+    writer.writerow([
+        "订单号", "下单时间", "店名", "客户", "联系电话", "商品明细",
+        "商品数量", "金额", "收货地址", "状态", "快递单号",
+    ])
+    status_labels = {
+        "ordered": "已下单",
+        "confirmed": "已确认",
+        "shipped": "已发货",
+        "canceled": "已取消",
+    }
+    for order in rows:
+        item_details = "；".join(
+            f"{item.display_name} × {item.quantity}"
+            for item in order.items
+        )
+        item_count = sum(item.quantity for item in order.items)
+        created_cst = order.created_at + timedelta(hours=8)
+        writer.writerow([
+            order.id,
+            created_cst.strftime("%Y-%m-%d %H:%M:%S"),
+            _csv_text(order.store.store_name if order.store else "-"),
+            _csv_text(order.customer_name),
+            _csv_text(order.customer_phone),
+            _csv_text(item_details),
+            item_count,
+            f"{order.total_amount:.2f}",
+            _csv_text(order.customer_address),
+            status_labels.get(order.status, order.status),
+            _csv_text(order.tracking_no),
+        ])
+
+    filename = datetime.now().strftime("orders_%Y%m%d_%H%M%S.csv")
+    return Response(
+        output.getvalue().encode("utf-8-sig"),
+        content_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @orders_bp.route("/<int:order_id>")

@@ -13,8 +13,16 @@
     <span>至</span>
     <input type="date" id="dateTo" name="date_to" value="{{ date_to }}" class="date-input">
   </div>
+  {% if is_admin %}
+  <select id="timePeriod" class="date-input" style="min-width:180px;">
+    <option value="" {% if not time_period %}selected{% endif %}>全部下单时段</option>
+    <option value="early" {% if time_period == 'early' %}selected{% endif %}>00:00-08:00</option>
+    <option value="late" {% if time_period == 'late' %}selected{% endif %}>12:00-24:00</option>
+  </select>
+  {% endif %}
   <button type="button" id="dateFilterBtn" class="btn btn-outline btn-sm">筛选</button>
-  {% if date_from or date_to or q %}
+  {% if is_admin %}<button type="button" id="exportBtn" class="btn btn-primary btn-sm">导出</button>{% endif %}
+  {% if date_from or date_to or q or time_period %}
   <a href="{{ url_for('orders.list_orders', admin=1 if is_admin else None) }}" class="btn btn-sm" style="color:var(--danger);">清除</a>
   {% endif %}
 </div>
@@ -145,19 +153,27 @@
   var btn = document.getElementById('searchBtn');
   var pp = new URLSearchParams(window.location.search).get('per_page') || 20;
 
-  function buildUrl() {
+  function buildUrl(path, includePagination) {
     var q = input.value.trim();
     var from = document.getElementById('dateFrom').value;
     var to = document.getElementById('dateTo').value;
-    var url = '/orders/?page=1&per_page=' + pp;
-    if (q) url += '&q=' + encodeURIComponent(q);
-    if (from) url += '&date_from=' + from;
-    if (to) url += '&date_to=' + to;
-    {% if is_admin %}url += '&admin=1';{% endif %}
-    return url;
+    var params = new URLSearchParams();
+    if (includePagination) {
+      params.set('page', 1);
+      params.set('per_page', pp);
+    }
+    if (q) params.set('q', q);
+    if (from) params.set('date_from', from);
+    if (to) params.set('date_to', to);
+    {% if is_admin %}
+    var timePeriod = document.getElementById('timePeriod').value;
+    if (timePeriod) params.set('time_period', timePeriod);
+    {% endif %}
+    {% if is_admin %}params.set('admin', 1);{% endif %}
+    return path + '?' + params.toString();
   }
 
-  function doSearch() { window.location.href = buildUrl(); }
+  function doSearch() { window.location.href = buildUrl('/orders/', true); }
 
   btn.addEventListener('click', doSearch);
   input.addEventListener('keydown', function(e) {
@@ -166,6 +182,11 @@
 
   // Date filter button
   document.getElementById('dateFilterBtn').addEventListener('click', doSearch);
+  {% if is_admin %}
+  document.getElementById('exportBtn').addEventListener('click', function() {
+    window.location.href = buildUrl('/orders/export', false);
+  });
+  {% endif %}
 })();
 
 // Select all

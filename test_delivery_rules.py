@@ -1,4 +1,6 @@
 import pytest
+import csv
+import io
 from datetime import datetime, timedelta
 from flask import Flask
 
@@ -232,3 +234,100 @@ def test_non_admin_cannot_update_tracking_number(app, client):
     assert response.headers["Location"].endswith("/login")
     with app.app_context():
         assert db.session.get(Order, order_id).tracking_no == "OLD-TRACKING"
+
+
+def create_orders_for_admin_time_filters(app):
+    ids = app.config["IDS"]
+    with app.app_context():
+        orders = [
+            Order(
+                store_id=ids["store"], customer_name="早段0759",
+                customer_address="早段地址", total_amount=100,
+                status="confirmed", created_at=datetime(2026, 10, 21, 23, 59),
+            ),
+            Order(
+                store_id=ids["store"], customer_name="早段0800",
+                customer_address="早段地址", total_amount=200,
+                status="confirmed", created_at=datetime(2026, 10, 22, 0, 0),
+            ),
+            Order(
+                store_id=ids["store"], customer_name="暂停时段",
+                customer_address="暂停地址", total_amount=300,
+                status="ordered", created_at=datetime(2026, 10, 22, 0, 0, 1),
+            ),
+            Order(
+                store_id=ids["store"], customer_name="晚段1200",
+                customer_address="晚段地址", total_amount=400,
+                status="shipped", created_at=datetime(2026, 10, 22, 4, 0),
+                tracking_no="TRACK-1200",
+            ),
+        ]
+        db.session.add_all(orders)
+        db.session.flush()
+        db.session.add(OrderItem(
+            order_id=orders[3].id, product_id=ids["company"], quantity=2,
+            unit_price=10, product_name="导出商品",
+        ))
+        db.session.commit()
+
+
+def test_admin_order_list_filters_the_same_checkout_periods_as_finance(app, client):
+    create_orders_for_admin_time_filters(app)
+    with client.session_transaction() as sess:
+        sess["is_admin"] = True
+
+    early = client.get(
+        "/orders/?date_from=2026-10-22&date_to=2026-10-22&time_period=early"
+    ).get_data(as_text=True)
+    assert "00:00-08:00" in early
+    assert "12:00-24:00" in early
+    assert '<option value="early" selected>' in early
+    assert "早段0759" in early
+    assert "早段0800" in early
+    assert "暂停时段" not in early
+    assert "晚段1200" not in early
+
+    late = client.get(
+        "/orders/?date_from=2026-10-22&date_to=2026-10-22&time_period=late"
+    ).get_data(as_text=True)
+    assert '<option value="late" selected>' in late
+    assert "晚段1200" in late
+    assert "早段0759" not in late
+    assert "早段0800" not in late
+    assert "暂停时段" not in late
+
+
+def test_admin_order_export_uses_filters_and_ignores_pagination(app, client):
+    create_orders_for_admin_time_filters(app)
+    with client.session_transaction() as sess:
+        sess["is_admin"] = True
+
+    response = client.get(
+        "/orders/export?date_from=2026-10-22&date_to=2026-10-22"
+        "&time_period=early&page=1&per_page=1"
+    )
+
+    assert response.status_code == 200
+    assert response.mimetype == "text/csv"
+    assert "attachment;" in response.headers["Content-Disposition"]
+    rows = list(csv.reader(io.StringIO(response.data.decode("utf-8-sig"))))
+    assert rows[0][:4] == ["订单号", "下单时间", "店名", "客户"]
+    assert [row[3] for row in rows[1:]] == ["早段0800", "早段0759"]
+    assert "暂停时段" not in response.data.decode("utf-8-sig")
+    assert "晚段1200" not in response.data.decode("utf-8-sig")
+
+    late_response = client.get(
+        "/orders/export?date_from=2026-10-22&date_to=2026-10-22"
+        "&time_period=late"
+    )
+    late_text = late_response.data.decode("utf-8-sig")
+    assert "晚段1200" in late_text
+    assert "导出商品 × 2" in late_text
+    assert "TRACK-1200" in late_text
+
+
+def test_non_admin_cannot_export_all_orders(app, client):
+    response = client.get("/orders/export")
+
+    assert response.status_code == 302
+    assert response.headers["Location"].endswith("/admin-login")
