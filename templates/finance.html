@@ -16,8 +16,8 @@
   </div>
   <select name="time_period" class="date-input" style="min-width:180px;">
     <option value="" {% if not time_period %}selected{% endif %}>全部下单时段</option>
-    <option value="early" {% if time_period == 'early' %}selected{% endif %}>00:00-07:59</option>
-    <option value="late" {% if time_period == 'late' %}selected{% endif %}>12:00-23:59</option>
+    <option value="early" {% if time_period == 'early' %}selected{% endif %}>00:00-08:00</option>
+    <option value="late" {% if time_period == 'late' %}selected{% endif %}>12:00-24:00</option>
   </select>
   <button type="submit" class="btn btn-primary btn-sm">筛选</button>
   {% if date_from or date_to or store_q or time_period %}

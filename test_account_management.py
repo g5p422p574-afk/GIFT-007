@@ -217,16 +217,23 @@ def test_inventory_sync_feature_is_removed(app):
 def test_finance_can_filter_revenue_to_each_allowed_checkout_period(app, client):
     with app.app_context():
         store = Store.query.filter_by(store_name="深圳福田店").one()
-        # created_at is UTC; these map to Beijing 07:59, 08:00, 11:59 and 12:00.
+        # created_at is UTC; these map to Beijing 07:59, 08:00:00,
+        # 08:00:01, 11:59, and 12:00. Canceled orders must never be counted.
         orders = [
             Order(store_id=store.id, customer_name="客户1", customer_address="地址",
                   total_amount=100, status="confirmed", created_at=datetime(2026, 10, 21, 23, 59)),
             Order(store_id=store.id, customer_name="客户2", customer_address="地址",
                   total_amount=200, status="confirmed", created_at=datetime(2026, 10, 22, 0, 0)),
             Order(store_id=store.id, customer_name="客户3", customer_address="地址",
-                  total_amount=300, status="shipped", created_at=datetime(2026, 10, 22, 3, 59)),
+                  total_amount=300, status="shipped", created_at=datetime(2026, 10, 22, 0, 0, 1)),
             Order(store_id=store.id, customer_name="客户4", customer_address="地址",
+                  total_amount=350, status="shipped", created_at=datetime(2026, 10, 22, 3, 59)),
+            Order(store_id=store.id, customer_name="客户5", customer_address="地址",
                   total_amount=400, status="shipped", created_at=datetime(2026, 10, 22, 4, 0)),
+            Order(store_id=store.id, customer_name="客户6", customer_address="地址",
+                  total_amount=900, status="canceled", created_at=datetime(2026, 10, 21, 23, 30)),
+            Order(store_id=store.id, customer_name="客户7", customer_address="地址",
+                  total_amount=800, status="canceled", created_at=datetime(2026, 10, 22, 5, 0)),
         ]
         db.session.add_all(orders)
         db.session.commit()
@@ -238,9 +245,10 @@ def test_finance_can_filter_revenue_to_each_allowed_checkout_period(app, client)
 
     assert early_response.status_code == 200
     assert '<option value="early" selected>' in early_html
-    assert "¥100.00" in early_html
-    assert "1 笔订单" in early_html
+    assert "¥300.00" in early_html
+    assert "2 笔订单" in early_html
     assert "¥400.00" not in early_html
+    assert "¥900.00" not in early_html
 
     late_response = client.get(
         "/admin/finance?date_from=2026-10-22&date_to=2026-10-22&time_period=late"
@@ -252,3 +260,4 @@ def test_finance_can_filter_revenue_to_each_allowed_checkout_period(app, client)
     assert "¥400.00" in late_html
     assert "1 笔订单" in late_html
     assert "¥100.00" not in late_html
+    assert "¥800.00" not in late_html

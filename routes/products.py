@@ -19,12 +19,17 @@ def _cst_datetime_expression(column):
     return column + _sql_text("INTERVAL 8 HOUR")
 
 
-def _cst_hour_expression(column):
-    """Return the hour component of a UTC datetime after conversion to Beijing time."""
+def _cst_hhmmss_expression(column):
+    """Return Beijing local time as an HHMMSS integer for exact boundaries."""
     database_uri = current_app.config.get("SQLALCHEMY_DATABASE_URI", "")
     if database_uri.startswith("sqlite"):
-        return cast(func.strftime("%H", column, "+8 hours"), Integer)
-    return func.hour(_cst_datetime_expression(column))
+        return cast(func.strftime("%H%M%S", column, "+8 hours"), Integer)
+    cst_datetime = _cst_datetime_expression(column)
+    return (
+        func.hour(cst_datetime) * 10000
+        + func.minute(cst_datetime) * 100
+        + func.second(cst_datetime)
+    )
 
 
 def parse_stock(value):
@@ -241,7 +246,8 @@ def finance():
     if time_period not in ("early", "late"):
         time_period = ""
 
-    base = Order.query.filter(Order.status.in_(["confirmed", "shipped"]))
+    # Finance includes every order except orders that have been canceled.
+    base = Order.query.filter(Order.status != "canceled")
 
     # Store name filter
     if store_q:
@@ -257,11 +263,12 @@ def finance():
 
     # Allowed checkout periods are queried separately in Beijing time.
     if time_period:
-        cst_hour = _cst_hour_expression(Order.created_at)
+        cst_hhmmss = _cst_hhmmss_expression(Order.created_at)
         if time_period == "early":
-            base = base.filter(cst_hour < 8)
+            # Include exactly 08:00:00, but not the paused period after it.
+            base = base.filter(cst_hhmmss <= 80000)
         else:
-            base = base.filter(cst_hour >= 12)
+            base = base.filter(cst_hhmmss >= 120000)
 
     # Summary stats
     total_revenue = base.with_entities(func.sum(Order.total_amount)).scalar() or 0
